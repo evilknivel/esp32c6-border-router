@@ -18,9 +18,10 @@ so a single chip bridges a Thread network to the Wi-Fi LAN — no separate RCP m
 ```
 .
 ├── esp-idf/           # ESP-IDF SDK (submodule, pinned to v5.5.4)
-└── esp-thread-br/     # Espressif Thread Border Router components & examples (submodule)
-    └── examples/
-        └── basic_thread_border_router/   # reference implementation we build from
+├── esp-thread-br/     # Espressif Thread Border Router components & examples (submodule)
+│   └── examples/
+│       └── basic_thread_border_router/   # reference implementation we build from
+└── patches/           # local patches applied on top of the submodules — see "Patches"
 ```
 
 ## Submodules
@@ -39,6 +40,34 @@ git submodule update --init --recursive
 ```
 
 `--recursive` is required because `esp-idf` itself pulls in many nested submodules (mbedTLS, OpenThread, etc.).
+
+Then apply the local patches (see [Patches](#patches) for what they do):
+
+```bash
+(cd esp-thread-br && git apply ../patches/basic_thread_border_router-native-radio.patch)
+```
+
+## Patches
+
+`patches/` holds local diffs applied on top of the unmodified submodule checkout. They live
+outside the submodule so re-cloning, bumping, or `git submodule update --remote` doesn't
+silently lose them — re-apply with `git apply` after any submodule reset.
+
+| Patch | Target submodule | What it does |
+|---|---|---|
+| `basic_thread_border_router-native-radio.patch` | `esp-thread-br` | Adds a `CONFIG_OPENTHREAD_RADIO_NATIVE` branch to `examples/basic_thread_border_router/main/esp_ot_config.h`. The upstream file only handles `OPENTHREAD_RADIO_SPINEL_UART` / `_SPI` and falls through to the SPI macro when native radio is selected, which references `CONFIG_PIN_TO_RCP_MOSI/MISO/SCLK/CS` symbols that don't exist outside SPI mode. Without this patch, the single-chip C6 build fails with `'CONFIG_PIN_TO_RCP_MOSI' undeclared`. |
+
+To check what's currently applied:
+
+```bash
+(cd esp-thread-br && git diff)
+```
+
+To regenerate a patch after editing files inside a submodule:
+
+```bash
+(cd esp-thread-br && git diff <path> > ../patches/<name>.patch)
+```
 
 ## One-time toolchain install
 
@@ -125,6 +154,44 @@ rm -rf build           # clear the half-finished cmake state
 idf.py set-target esp32c6
 ```
 
+## First boot: bring the Thread interface up
+
+Right after the first flash, `ot state` returns `disabled` — the firmware is running but the
+Thread interface has never been initialised. The example doesn't auto-form a network unless
+`OPENTHREAD_BR_AUTO_START=y` is set, so on a default build you do it once from the console.
+
+Open `idf.py monitor` and run:
+
+```
+esp32c6> ot dataset init new
+esp32c6> ot dataset commit active
+esp32c6> ot ifconfig up
+esp32c6> ot thread start
+esp32c6> ot state
+detached
+...   # within ~10 s, transitions to "leader"
+```
+
+`dataset init new` generates a fresh Thread network (random network key, PANID, channel,
+network name). `dataset commit active` writes it to NVS, so it survives reboots — you only
+need to do this once per chip. After this, every reboot brings Thread up automatically if
+auto-start is enabled, otherwise you need `ot ifconfig up; ot thread start` again.
+
+To make it fully headless (BR boots → joins Wi-Fi → starts Thread, no console interaction):
+set `OPENTHREAD_BR_AUTO_START=y` in menuconfig (`ESP Thread Border Router Example → Enable
+the automatic start mode in Thread Border Router.`) and reflash. With auto-start on, the
+dataset created above is reused; you don't need to run the one-shot again.
+
+Save the dataset somewhere you can recover it (printer, password manager) — if you wipe NVS
+or re-flash without backing it up, you'll be forming a *new* Thread network and any device
+already joined to the old one stops talking to the BR.
+
+```
+esp32c6> ot dataset active -x
+0e08000000000001000035060004001fffe00208dead00beef00cafe...
+Done
+```
+
 ## Use with Home Assistant
 
 Home Assistant's Thread integration auto-discovers any OpenThread Border Router that
@@ -180,6 +247,123 @@ For Thread devices to be reachable from HA you need:
 If you have other border routers on the LAN (HomePod, Nest Hub, SkyConnect with OTBR add-on),
 they merge networks only when they share credentials — HA's "preferred" flag controls which BR
 receives credential pushes.
+
+## Useful console commands
+
+Connect over USB and run `idf.py monitor` (or any serial monitor at 115200 baud). The prompt is
+`esp32c6>`. Commands are case-sensitive.
+
+**OpenThread CLI commands are namespaced behind an `ot` prefix on the ESP console.** Typing
+`state` returns `Unrecognized command`; the working form is `ot state`. The Thread tables below
+all need that prefix. The prefix is configurable under `Component config → OpenThread →
+Thread Console → The prefix of the openthread CLI command registered on the esp console`
+(default `"ot"`; set to empty to drop it).
+
+Reference: [OpenThread CLI](https://github.com/openthread/openthread/blob/main/src/cli/README.md).
+
+Run `help` for the full list of top-level commands actually registered on this firmware.
+
+### Thread network — state and topology
+
+| Command | What it shows |
+|---|---|
+| `state` | This node's Thread role: `leader` / `router` / `child` / `detached` / `disabled`. |
+| `version` | OpenThread version string. |
+| `dataset active` | Active operational dataset (channel, PANID, network name, network key, …). |
+| `dataset active -x` | Same dataset as a single hex blob — paste into HA to share credentials. |
+| `partitionid` | Thread partition ID. Two BRs on different partitions = split network. |
+| `leaderdata` | Leader RLOC16, partition ID, weighting. |
+| `channel`, `panid`, `extpanid`, `networkname`, `extaddr` | Quick single-parameter reads. |
+
+### Who's on the mesh
+
+| Command | What it shows |
+|---|---|
+| `router table` | All routers in the partition: RLOC16, next-hop, link quality in/out, age. |
+| `child table` | End-devices directly attached to **this** BR: RLOC, RSSI, mode, last contact. |
+| `child ipaddr` | IPv6 addresses of each child. |
+| `neighbor table` | Direct radio neighbors with average RSSI and frame error rate — best signal-quality view. |
+| `ipaddr` | This BR's IPv6 addresses on the Thread interface (link-local, mesh-local, OMR, …). |
+| `ipmaddr` | Multicast groups this BR has joined. |
+
+### Border-router specifics
+
+| Command | What it shows |
+|---|---|
+| `br state` | Border-routing state (`running` / `disabled`). |
+| `br omrprefix` | Off-mesh-routable IPv6 prefix advertised to the Thread side. |
+| `br onlinkprefix` | On-link prefix advertised over Wi-Fi via RA. |
+| `br nat64prefix` | NAT64 prefix (if NAT64 is enabled). |
+| `br routers` | Other BRs the routing manager sees on Wi-Fi. |
+| `bbr state` / `bbr config` | Backbone-router (primary BBR election, sequence number). |
+| `ba state` / `ba port` | Border Agent — i.e. the `_meshcop._udp` mDNS responder HA discovers. |
+| `srp server state` | SRP server (Service Registration Protocol — what Thread devices use to publish services). |
+| `srp server host` / `srp server service` | Devices and services currently registered via SRP — gives you a list of everything advertising itself on the mesh. |
+
+### Diagnostics
+
+| Command | What it shows |
+|---|---|
+| `ping <ipv6>` | ICMPv6 echo to a Thread or off-mesh address. Works for any reachable IPv6 host. |
+| `scan` | Active scan for Thread networks on all channels. |
+| `scan energy` | Energy detection per 802.15.4 channel — use this to find a quieter channel if Thread perf is bad. |
+| `discover` | Discovery scan: nearby Thread networks plus their network name, ExtPANID, joiner UDP port. |
+| `factoryreset` | Wipe NVS and reboot (will re-form a fresh Thread network). |
+
+### Wi-Fi side
+
+This example only exposes a minimal `wifi` command set:
+
+| Command | What it does |
+|---|---|
+| `wifi state` | `disconnected` / `connected` / `reconnecting`. |
+| `wifi connect -s <ssid> -p <psk>` | Manual join (also persisted to NVS). |
+| `wifi disconnect` | Drop the current association. |
+
+There is no `wifi rssi` command. To see Wi-Fi signal strength, watch the `wifi:` log lines on
+the monitor (look for `bcn_count` / `rssi=` in the periodic Wi-Fi log) or enable `iperf` and
+read the AP info from there.
+
+### System
+
+| Command | What it does |
+|---|---|
+| `free` | Free heap (bytes). |
+| `heap` | Heap stats incl. largest free block — useful to spot fragmentation. |
+| `tasks` | FreeRTOS task list with stack high-watermarks. |
+| `restart` | Soft-reboot the chip. |
+
+### OTA
+
+| Command | What it does |
+|---|---|
+| `ota download <https-url>` | Fetch and apply a firmware image from an HTTPS server (cert in `server_certs/ca_cert.pem`). |
+
+### Quick recipes
+
+Map the entire Thread mesh from this BR's vantage point:
+
+```
+esp32c6> ot state
+esp32c6> ot router table
+esp32c6> ot child table
+esp32c6> ot neighbor table
+esp32c6> ot srp server host
+esp32c6> ot srp server service
+```
+
+Copy the Thread credentials to HA (paste the output as the active dataset under HA's Thread
+integration):
+
+```
+esp32c6> ot dataset active -x
+```
+
+Sanity-check IPv6 to a Thread device once you have its address from `ot child ipaddr`:
+
+```
+esp32c6> ot ping fd11:1111:1122:0:abcd:abcd:abcd:abcd
+```
 
 ## Pin to a known-good IDF version
 

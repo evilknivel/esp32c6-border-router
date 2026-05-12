@@ -1,0 +1,36 @@
+diff --git a/examples/basic_thread_border_router/main/esp_ot_config.h b/examples/basic_thread_border_router/main/esp_ot_config.h
+index 5a995e6..f2aa1d3 100644
+--- a/examples/basic_thread_border_router/main/esp_ot_config.h
++++ b/examples/basic_thread_border_router/main/esp_ot_config.h
+@@ -18,7 +18,12 @@
+ 
+ #define RCP_FIRMWARE_DIR "/spiffs/ot_rcp"
+ 
+-#if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
++#if CONFIG_OPENTHREAD_RADIO_NATIVE
++#define ESP_OPENTHREAD_DEFAULT_RADIO_CONFIG() \
++    {                                         \
++        .radio_mode = RADIO_MODE_NATIVE,      \
++    }
++#elif CONFIG_OPENTHREAD_RADIO_SPINEL_UART
+ #define ESP_OPENTHREAD_DEFAULT_RADIO_CONFIG()              \
+     {                                                      \
+         .radio_mode = RADIO_MODE_UART_RCP,                 \
+@@ -38,7 +43,7 @@
+             .tx_pin = CONFIG_PIN_TO_RCP_RX,                \
+         },                                                 \
+     }
+-#else
++#else // CONFIG_OPENTHREAD_RADIO_SPINEL_SPI
+ #define ESP_OPENTHREAD_DEFAULT_RADIO_CONFIG()              \
+     {                                                      \
+         .radio_mode = RADIO_MODE_SPI_RCP,                  \
+@@ -65,7 +70,7 @@
+             .intr_pin = CONFIG_PIN_TO_RCP_BOOT,            \
+         },                                                 \
+     }
+-#endif // CONFIG_OPENTHREAD_RADIO_SPINEL_UART OR  CONFIG_OPENTHREAD_RADIO_SPINEL_SPI
++#endif
+ 
+ #if CONFIG_AUTO_UPDATE_RCP
+ 
