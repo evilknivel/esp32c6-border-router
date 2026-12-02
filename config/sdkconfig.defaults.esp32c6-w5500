@@ -4,6 +4,7 @@
 #
 #   cd esp-thread-br/examples/basic_thread_border_router
 #   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;../../../config/sdkconfig.defaults.esp32c6-w5500" \
+#          -D EXTRA_COMPONENT_DIRS="$PWD/../../../components" \
 #          set-target esp32c6
 #
 # See README.md → "Ethernet via W5500 (Wi-Fi off)" for wiring.
@@ -57,3 +58,10 @@ CONFIG_EXAMPLE_ETHERNET_EMAC_TASK_STACK_SIZE=4096
 # Web UI (commissioner/joiner for Home Assistant); starts on IP_EVENT_ETH_GOT_IP
 #
 CONFIG_OPENTHREAD_BR_START_WEB=y
+
+#
+# OTA page on http://<br>:8070/ (components/br_ota) + automatic rollback
+#
+CONFIG_BR_OTA_ENABLE=y
+CONFIG_BR_OTA_ASSET_NAME="esp32c6-thread-br-w5500.ota.bin"
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

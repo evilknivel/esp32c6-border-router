@@ -1,0 +1,125 @@
+name: Firmware
+
+# Every push to main (i.e. every merged PR) builds both flash variants, publishes a
+# GitHub release and deploys the browser flasher to GitHub Pages.
+# Pull requests only build, so broken firmware is caught before merging.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - id: v
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "version=v1.0.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.4
+    strategy:
+      fail-fast: false
+      matrix:
+        flash: [8mb, 4mb]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch esp-thread-br submodule (ESP-IDF comes from the container)
+        run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --depth 1 esp-thread-br
+
+      - name: Build
+        shell: bash
+        env:
+          FW_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          scripts/build-webflash.sh ${{ matrix.flash }} dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.flash }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Firmware ${{ needs.version.outputs.version }}
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            | Board | USB / first install (offset `0x0`) | OTA update |
+            |---|---|---|
+            | 8 MB flash | `esp32c6-thread-br-w5500.factory.bin` | `esp32c6-thread-br-w5500.ota.bin` |
+            | 4 MB flash | `esp32c6-thread-br-w5500-4mb.factory.bin` | `esp32c6-thread-br-w5500-4mb.ota.bin` |
+
+            One-click USB install: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+            One-click OTA: open `http://esp-ot-br.local:8070/` and click *Install*.
+          files: dist/*
+
+  pages:
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: web/flasher
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: site/firmware
+          merge-multiple: true
+
+      - run: cp web/flasher/index.html site/
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

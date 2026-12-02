@@ -1,40 +1,64 @@
 #!/usr/bin/env bash
-# Build the ESP32-C6 + W5500 border router and produce a single merged image
-# (bootloader + partition table + otadata + app + web UI) that can be flashed
-# at offset 0x0 with browser flashers (ESPHome Web, Espressif esptool-js, ESP Web Tools).
+# Build the ESP32-C6 + W5500 border router and produce
+#   <name>.factory.bin   merged image (bootloader + partition table + otadata + app + web UI)
+#                        for offset 0x0 — browser flashers (ESP Web Tools, esptool-js) or esptool
+#   <name>.ota.bin       app image only — for the device's OTA page (http://<br>:8070/)
+#   <name>.manifest.json ESP Web Tools manifest for the factory image
 #
 # Usage: scripts/build-webflash.sh [8mb|4mb] [output-dir]   (defaults: 8mb, ./dist)
-# Requires: esp-idf/install.sh esp32c6 has been run once.
+# Env:   FW_VERSION  version string embedded in the app (default: git describe)
+#
+# Uses an already exported ESP-IDF (idf.py on PATH, e.g. the espressif/idf container),
+# otherwise sources esp-idf/export.sh from this repo (run esp-idf/install.sh esp32c6 once).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FLASH="${1:-8mb}"
 OUT="$(mkdir -p "${2:-$ROOT/dist}" && cd "${2:-$ROOT/dist}" && pwd)"
 EXAMPLE="$ROOT/esp-thread-br/examples/basic_thread_border_router"
-PATCH="$ROOT/patches/basic_thread_border_router-native-radio.patch"
-DEFAULTS="sdkconfig.defaults;../../../config/sdkconfig.defaults.esp32c6-w5500"
+VERSION="${FW_VERSION:-$(git -C "$ROOT" describe --always --tags)}"
+
+DEFAULTS="sdkconfig.defaults;$ROOT/config/sdkconfig.defaults.esp32c6-w5500"
 case "$FLASH" in
     8mb) NAME="esp32c6-thread-br-w5500" ;;
     4mb) NAME="esp32c6-thread-br-w5500-4mb"
-         DEFAULTS="$DEFAULTS;../../../config/sdkconfig.defaults.flash-4mb" ;;
+         DEFAULTS="$DEFAULTS;$ROOT/config/sdkconfig.defaults.flash-4mb" ;;
     *)   echo "unknown flash size '$FLASH' (use 8mb or 4mb)" >&2; exit 1 ;;
 esac
 
-# shellcheck disable=SC1091
-. "$ROOT/esp-idf/export.sh" >/dev/null
-
-# Apply the native-radio patch for the build only, and revert it afterwards.
-applied=0
-if (cd "$ROOT/esp-thread-br" && git apply --check "$PATCH" 2>/dev/null); then
-    (cd "$ROOT/esp-thread-br" && git apply "$PATCH")
-    applied=1
+if ! command -v idf.py >/dev/null; then
+    # shellcheck disable=SC1091
+    . "$ROOT/esp-idf/export.sh" >/dev/null
 fi
-cleanup() { [ "$applied" = 1 ] && (cd "$ROOT/esp-thread-br" && git apply -R "$PATCH"); }
+
+# Apply the local patches for the build only, and revert them afterwards.
+applied=()
+VERSION_DEFAULTS="$(mktemp)"
+cleanup() {
+    local i
+    for ((i = ${#applied[@]} - 1; i >= 0; i--)); do
+        git -C "$ROOT/esp-thread-br" apply -R "${applied[i]}"
+    done
+    rm -rf "$EXAMPLE/build" "$EXAMPLE/sdkconfig" "$EXAMPLE/dependencies.lock" "$EXAMPLE/managed_components" \
+           "$VERSION_DEFAULTS"
+}
 trap cleanup EXIT
+for patch in "$ROOT"/patches/*.patch; do
+    if git -C "$ROOT/esp-thread-br" apply --check "$patch" 2>/dev/null; then
+        git -C "$ROOT/esp-thread-br" apply "$patch"
+        applied+=("$patch")
+    else
+        echo "warning: $(basename "$patch") does not apply cleanly (already applied?)" >&2
+    fi
+done
+
+# Version is baked into the app descriptor; the OTA page compares it with the release tag.
+printf 'CONFIG_APP_PROJECT_VER_FROM_CONFIG=y\nCONFIG_APP_PROJECT_VER="%s"\n' "$VERSION" > "$VERSION_DEFAULTS"
+DEFAULTS="$DEFAULTS;$VERSION_DEFAULTS"
 
 cd "$EXAMPLE"
 rm -rf build sdkconfig
-idf.py -D SDKCONFIG_DEFAULTS="$DEFAULTS" set-target esp32c6
+idf.py -D SDKCONFIG_DEFAULTS="$DEFAULTS" -D EXTRA_COMPONENT_DIRS="$ROOT/components" set-target esp32c6
 idf.py build
 idf.py merge-bin -o "$OUT/$NAME.factory.bin"
 cp build/esp_ot_br.bin "$OUT/$NAME.ota.bin"
@@ -43,7 +67,7 @@ cp build/esp_ot_br.bin "$OUT/$NAME.ota.bin"
 cat > "$OUT/$NAME.manifest.json" <<EOF
 {
   "name": "ESP32-C6 Thread Border Router (W5500 Ethernet, ${FLASH^^} flash)",
-  "version": "$(git -C "$ROOT" describe --always)",
+  "version": "$VERSION",
   "new_install_prompt_erase": true,
   "builds": [
     { "chipFamily": "ESP32-C6", "parts": [ { "path": "$NAME.factory.bin", "offset": 0 } ] }
@@ -51,5 +75,4 @@ cat > "$OUT/$NAME.manifest.json" <<EOF
 }
 EOF
 
-rm -rf build sdkconfig dependencies.lock managed_components
 ls -l "$OUT"

@@ -24,6 +24,9 @@ Alternatively, Wi-Fi can be switched off entirely and the LAN backbone provided 
 ├── esp-thread-br/     # Espressif Thread Border Router components & examples (submodule)
 │   └── examples/
 │       └── basic_thread_border_router/   # reference implementation we build from
+├── .github/workflows/firmware.yml   # CI: build → GitHub release → Pages flasher
+├── components/br_ota/ # OTA update page served by the firmware (port 8070)
+├── web/flasher/     # one-click USB install page (deployed to GitHub Pages)
 ├── scripts/         # build helpers (e.g. merged image for browser flashers)
 ├── config/          # extra sdkconfig.defaults layers (e.g. W5500 Ethernet backbone)
 └── patches/           # local patches applied on top of the submodules — see "Patches"
@@ -49,7 +52,7 @@ git submodule update --init --recursive
 Then apply the local patches (see [Patches](#patches) for what they do):
 
 ```bash
-(cd esp-thread-br && git apply ../patches/basic_thread_border_router-native-radio.patch)
+(cd esp-thread-br && for p in ../patches/*.patch; do git apply "$p"; done)
 ```
 
 ## Patches
@@ -61,6 +64,7 @@ silently lose them — re-apply with `git apply` after any submodule reset.
 | Patch | Target submodule | What it does |
 |---|---|---|
 | `basic_thread_border_router-native-radio.patch` | `esp-thread-br` | Adds a `CONFIG_OPENTHREAD_RADIO_NATIVE` branch to `examples/basic_thread_border_router/main/esp_ot_config.h`. The upstream file only handles `OPENTHREAD_RADIO_SPINEL_UART` / `_SPI` and falls through to the SPI macro when native radio is selected, which references `CONFIG_PIN_TO_RCP_MOSI/MISO/SCLK/CS` symbols that don't exist outside SPI mode. Without this patch, the single-chip C6 build fails with `'CONFIG_PIN_TO_RCP_MOSI' undeclared`. |
+| `basic_thread_border_router-br-ota.patch` | `esp-thread-br` | Calls `br_ota_start()` from `app_main()` when `CONFIG_BR_OTA_ENABLE=y`, which starts the OTA update page from [`components/br_ota`](components/br_ota). Needs `-D EXTRA_COMPONENT_DIRS=<repo>/components` at configure time (the build script does this). |
 
 To check what's currently applied:
 
@@ -204,6 +208,7 @@ and disables RCP bundling.
 cd esp-thread-br/examples/basic_thread_border_router
 rm -f sdkconfig                     # defaults only apply to a fresh sdkconfig
 idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;../../../config/sdkconfig.defaults.esp32c6-w5500" \
+       -D EXTRA_COMPONENT_DIRS="$PWD/../../../components" \
        set-target esp32c6
 idf.py -p /dev/cu.usbmodem* build flash monitor
 ```
@@ -237,7 +242,7 @@ scripts/build-webflash.sh 4mb        # 4 MB flash (e.g. "C6 Super Mini" clones) 
 | File (`<name>` = `esp32c6-thread-br-w5500` or `…-w5500-4mb`) | Use |
 |---|---|
 | `dist/<name>.factory.bin` | Full image for a fresh flash at `0x0`. |
-| `dist/<name>.ota.bin` | App only, for `ota download` / updates. |
+| `dist/<name>.ota.bin` | App only, for the [OTA update page](#ota-update-page-one-click). |
 | `dist/<name>.manifest.json` | Manifest for a self-hosted [ESP Web Tools](https://esphome.github.io/esp-web-tools/) install button. |
 
 Then in Chrome/Edge (Web Serial is not available in Firefox/Safari):
@@ -264,6 +269,50 @@ and uses [`config/partitions-4mb.csv`](config/partitions-4mb.csv) instead of the
 The app is currently ~1.4 MB, leaving ~21 % headroom per OTA slot. OTA updates keep working.
 Switching an already-flashed board between the two layouts needs a full flash at `0x0`
 (with *Erase flash*), not an OTA update.
+
+### Releases & one-click install (CI)
+
+[`.github/workflows/firmware.yml`](.github/workflows/firmware.yml) runs on every push to
+`main` — i.e. after every merged pull request:
+
+1. builds the 8 MB and 4 MB variants in the `espressif/idf:v5.5.4` container,
+2. publishes a GitHub release `v1.0.<run number>` with all `.factory.bin`, `.ota.bin` and
+   manifest files,
+3. deploys the browser flasher from [`web/flasher/`](web/flasher/index.html) together with the
+   new images to GitHub Pages: **`https://<owner>.github.io/<repo>/`**.
+
+Pull requests against `main` only run the build (no release), so a broken build shows up on the PR.
+
+The Pages flasher uses [ESP Web Tools](https://esphome.github.io/esp-web-tools/): connect the
+board via USB, click *Install (8 MB)* or *Install (4 MB)*, done. Pages must be set to
+*Settings → Pages → Source: GitHub Actions* once.
+
+### OTA update page (one click)
+
+With `CONFIG_BR_OTA_ENABLE=y` (on in the W5500 layer) the firmware serves a small update page
+on **`http://esp-ot-br.local:8070/`** (or `http://<ip>:8070/`), separate from the Thread web UI
+on port 80. The URL is also printed in the log (`br_ota: OTA page: …`).
+
+- **Install latest release** — the device downloads `releases/latest/download/<asset>` from
+  GitHub over HTTPS itself (needs internet access; uses the IDF certificate bundle). The page
+  shows whether a newer release exists.
+- **Upload a file** — pick a `.ota.bin` from a release or a local build. The `.factory.bin`
+  is rejected.
+
+Each image knows its own variant (`CONFIG_BR_OTA_ASSET_NAME`), so an 8 MB board never pulls
+the 4 MB image or vice versa. Safety net: `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`. A freshly
+installed image has to get an IP address on the backbone within 5 minutes; otherwise it
+restarts and the bootloader goes back to the previous firmware.
+
+| Kconfig (`Border Router OTA`) | Default | |
+|---|---|---|
+| `BR_OTA_HTTP_PORT` | `8070` | |
+| `BR_OTA_GITHUB_REPO` | `evilknivel/esp32c6-border-router` | Change for forks. |
+| `BR_OTA_ASSET_NAME` | set per variant | Must match the release asset. |
+| `BR_OTA_PASSWORD` | empty | If set, updates need this password (`X-OTA-Key` header). Without it, anyone on the LAN can flash the device. |
+
+Rollback was enabled together with the OTA page. Boards flashed before that run a bootloader
+without rollback support, so flash the `.factory.bin` over USB once to get the new bootloader.
 
 ### Boot behaviour
 
@@ -467,7 +516,7 @@ read the AP info from there.
 
 | Command | What it does |
 |---|---|
-| `ota download <https-url>` | Fetch and apply a firmware image from an HTTPS server (cert in `server_certs/ca_cert.pem`). |
+| `ota download <https-url>` | Upstream OTA. Expects Espressif's combined host+RCP image format, so it does **not** work with the single-chip images built here — use the [OTA update page](#ota-update-page-one-click) instead. |
 
 ### Quick recipes
 

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread Border Router Flasher</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#647086; --accent:#2563eb; --line:#dfe3ea; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151b; --card:#1b2029; --fg:#e7eaf0; --muted:#9aa4b5; --accent:#5b8def; --line:#2c3340; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.55 system-ui, sans-serif; padding:32px 16px; }
+  main { max-width:640px; margin:0 auto; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
+  h2 { font-size:16px; margin:0 0 8px; }
+  p { margin:6px 0; }
+  .muted { color:var(--muted); font-size:13px; }
+  .variants { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; margin-top:12px; }
+  .variant { border:1px solid var(--line); border-radius:8px; padding:12px; }
+  .variant h3 { font-size:14px; margin:0 0 4px; }
+  esp-web-install-button { display:block; margin-top:10px; }
+  esp-web-install-button button, .btn { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:9px 14px; font:inherit; cursor:pointer; text-decoration:none; display:inline-block; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  input { flex:1; min-width:180px; padding:8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; }
+  code { font-size:13px; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>ESP32-C6 Thread Border Router</h1>
+  <p class="sub">W5500 Ethernet backbone, Wi-Fi off · firmware <span id="version">…</span></p>
+
+  <div class="card">
+    <h2>1 · Install over USB</h2>
+    <p>Plug the ESP32-C6 into this computer via USB, pick the variant matching its flash size and click <b>Install</b>.
+       Needs Chrome or Edge on desktop (Web Serial).</p>
+    <div class="variants">
+      <div class="variant">
+        <h3>8 MB flash</h3>
+        <p class="muted">e.g. ESP32-C6-DevKitC-1 (N8)</p>
+        <esp-web-install-button manifest="firmware/esp32c6-thread-br-w5500.manifest.json">
+          <button slot="activate">Install (8 MB)</button>
+          <span slot="unsupported">Your browser has no Web Serial — use Chrome or Edge on desktop.</span>
+          <span slot="not-allowed">Web Serial needs HTTPS.</span>
+        </esp-web-install-button>
+      </div>
+      <div class="variant">
+        <h3>4 MB flash</h3>
+        <p class="muted">e.g. most "C6 Super Mini" boards</p>
+        <esp-web-install-button manifest="firmware/esp32c6-thread-br-w5500-4mb.manifest.json">
+          <button slot="activate">Install (4 MB)</button>
+          <span slot="unsupported">Your browser has no Web Serial — use Chrome or Edge on desktop.</span>
+          <span slot="not-allowed">Web Serial needs HTTPS.</span>
+        </esp-web-install-button>
+      </div>
+    </div>
+    <p class="muted">Not sure about the flash size? Check the module marking (…N4 = 4 MB, …N8 = 8 MB) or run
+       <code>esptool.py flash_id</code>. If the board doesn’t connect: hold BOOT,
+       tap RESET, release BOOT and try again. Choose “Erase device” on the first install.</p>
+  </div>
+
+  <div class="card">
+    <h2>2 · Update over the network (OTA)</h2>
+    <p>Once installed, the border router serves an update page on port 8070. It installs the latest release
+       straight from GitHub with one click, or takes an uploaded <code>.ota.bin</code>. A new image that
+       doesn’t reach the network rolls back automatically.</p>
+    <div class="row">
+      <input id="host" value="esp-ot-br.local" aria-label="Border router host or IP">
+      <a class="btn" id="open-ota" href="http://esp-ot-br.local:8070/" target="_blank" rel="noopener">Open update page</a>
+    </div>
+    <p class="muted">Use the IP address if <code>.local</code> names don’t resolve on your network
+       (it’s printed in the serial log and shown in your router’s DHCP list).</p>
+  </div>
+
+  <div class="card">
+    <h2>Files</h2>
+    <p class="muted">All images, release notes and older versions:
+       <a id="releases" href="#">GitHub releases</a>.</p>
+  </div>
+</main>
+<script>
+  const host = document.getElementById('host');
+  const link = document.getElementById('open-ota');
+  host.addEventListener('input', () => { link.href = 'http://' + (host.value.trim() || 'esp-ot-br.local') + ':8070/'; });
+
+  fetch('firmware/esp32c6-thread-br-w5500.manifest.json', {cache: 'no-store'})
+    .then(r => r.json()).then(m => { document.getElementById('version').textContent = m.version; })
+    .catch(() => { document.getElementById('version').textContent = 'unknown'; });
+
+  // owner.github.io/repo/ → github.com/owner/repo/releases
+  const owner = location.hostname.split('.')[0];
+  const repo = location.pathname.split('/').filter(Boolean)[0];
+  if (owner && repo) document.getElementById('releases').href = 'https://github.com/' + owner + '/' + repo + '/releases';
+</script>
+</body>
+</html>
