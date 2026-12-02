@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Border Router Update</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#647086; --accent:#2563eb; --ok:#15803d; --err:#b91c1c; --line:#dfe3ea; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151b; --card:#1b2029; --fg:#e7eaf0; --muted:#9aa4b5; --accent:#5b8def; --ok:#4ade80; --err:#f87171; --line:#2c3340; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; padding:24px 16px; }
+  main { max-width:560px; margin:0 auto; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin:0; }
+  dt { color:var(--muted); } dd { margin:0; word-break:break-all; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:9px 14px; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  input[type=password] { width:100%; padding:8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; }
+  input[type=file] { max-width:100%; }
+  progress { width:100%; height:10px; margin-top:10px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .ok { color:var(--ok); } .err { color:var(--err); }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Thread Border Router — Firmware update</h1>
+
+  <div class="card">
+    <h2>Installed</h2>
+    <dl>
+      <dt>Version</dt><dd id="version">…</dd>
+      <dt>Built</dt><dd id="built">…</dd>
+      <dt>Slot</dt><dd id="partition">…</dd>
+      <dt>Variant</dt><dd id="asset">…</dd>
+    </dl>
+  </div>
+
+  <div class="card" id="pw-card" hidden>
+    <h2>Update password</h2>
+    <input type="password" id="pw" autocomplete="current-password">
+  </div>
+
+  <div class="card">
+    <h2>Latest release on GitHub</h2>
+    <div id="latest" class="muted">Checking…</div>
+    <div class="row"><button id="btn-latest" disabled>Install latest release</button></div>
+    <p class="muted">The device downloads the image itself from github.com over HTTPS, so it needs internet access.</p>
+  </div>
+
+  <div class="card">
+    <h2>Upload a file</h2>
+    <p class="muted">Use the <code>.ota.bin</code> of a release (not the <code>.factory.bin</code>).</p>
+    <div class="row">
+      <input type="file" id="file" accept=".bin">
+      <button id="btn-upload" disabled>Upload &amp; install</button>
+    </div>
+  </div>
+
+  <div class="card" id="progress-card" hidden>
+    <div id="msg"></div>
+    <progress id="bar" max="1" value="0"></progress>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let info = null;
+
+function headers() {
+  const h = {};
+  if (info && info.password) h['X-OTA-Key'] = $('pw').value;
+  return h;
+}
+function show(text, cls, frac) {
+  $('progress-card').hidden = false;
+  $('msg').textContent = text;
+  $('msg').className = cls || '';
+  if (frac === null) $('bar').removeAttribute('value'); else if (frac !== undefined) $('bar').value = frac;
+}
+function lock(on) { $('btn-latest').disabled = on; $('btn-upload').disabled = on || !$('file').files.length; }
+
+async function waitForReboot(oldVersion) {
+  show('Rebooting into the new firmware…', '', null);
+  const until = Date.now() + 180000;
+  while (Date.now() < until) {
+    await new Promise(r => setTimeout(r, 3000));
+    try {
+      const r = await fetch('/api/info', {cache: 'no-store'});
+      if (r.ok) {
+        const i = await r.json();
+        show(i.version === oldVersion
+          ? 'Back online, but still on ' + i.version + ' (rolled back?). Check the serial log.'
+          : 'Done — now running ' + i.version + '.', i.version === oldVersion ? 'err' : 'ok', 1);
+        loadInfo();
+        return;
+      }
+    } catch (e) { /* still rebooting */ }
+  }
+  show('The device did not come back within 3 minutes. Check power, network and the serial log.', 'err', 0);
+}
+
+async function pollStatus(oldVersion) {
+  for (;;) {
+    await new Promise(r => setTimeout(r, 1000));
+    let s;
+    try { s = await (await fetch('/api/status', {cache: 'no-store'})).json(); } catch (e) { return waitForReboot(oldVersion); }
+    if (s.state === 'error') { show(s.message, 'err', 0); lock(false); return; }
+    if (s.state === 'rebooting') return waitForReboot(oldVersion);
+    show(s.message + (s.total ? ' — ' + Math.round(100 * s.done / s.total) + ' %' : ''), '', s.total ? s.done / s.total : null);
+  }
+}
+
+async function installLatest() {
+  lock(true);
+  show('Starting download…', '', null);
+  const r = await fetch('/api/update-latest', {method: 'POST', headers: headers()});
+  const j = await r.json().catch(() => ({message: r.statusText}));
+  if (!r.ok) { show(j.message, 'err', 0); lock(false); return; }
+  pollStatus(info.version);
+}
+
+function upload() {
+  const f = $('file').files[0];
+  if (!f) return;
+  lock(true);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/update');
+  for (const [k, v] of Object.entries(headers())) xhr.setRequestHeader(k, v);
+  xhr.upload.onprogress = e => e.lengthComputable && show('Uploading… ' + Math.round(100 * e.loaded / e.total) + ' %', '', e.loaded / e.total);
+  xhr.onload = () => {
+    let j = {}; try { j = JSON.parse(xhr.responseText); } catch (e) {}
+    if (xhr.status === 200) waitForReboot(info.version);
+    else { show(j.message || ('HTTP ' + xhr.status), 'err', 0); lock(false); }
+  };
+  xhr.onerror = () => { show('Upload failed (connection lost).', 'err', 0); lock(false); };
+  xhr.send(f);
+}
+
+async function loadLatest() {
+  try {
+    const r = await fetch('https://api.github.com/repos/' + info.repo + '/releases/latest', {cache: 'no-store'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const rel = await r.json();
+    const hasAsset = (rel.assets || []).some(a => a.name === info.asset);
+    const link = '<a href="' + rel.html_url + '" target="_blank" rel="noopener">' + rel.tag_name + '</a>';
+    if (!hasAsset) { $('latest').innerHTML = link + ' has no asset ' + info.asset + '.'; return; }
+    $('latest').innerHTML = rel.tag_name === info.version ? link + ' — already installed.' : link + ' is available.';
+    $('btn-latest').textContent = rel.tag_name === info.version ? 'Reinstall ' + rel.tag_name : 'Install ' + rel.tag_name;
+    $('btn-latest').disabled = false;
+  } catch (e) {
+    $('latest').textContent = 'Could not reach GitHub from this browser (' + e.message + '). You can still try the install button.';
+    $('btn-latest').disabled = false;
+  }
+}
+
+async function loadInfo() {
+  info = await (await fetch('/api/info', {cache: 'no-store'})).json();
+  $('version').textContent = info.version;
+  $('built').textContent = info.built;
+  $('partition').textContent = info.partition;
+  $('asset').textContent = info.asset;
+  $('pw-card').hidden = !info.password;
+}
+
+$('btn-latest').onclick = installLatest;
+$('btn-upload').onclick = upload;
+$('file').onchange = () => { $('btn-upload').disabled = !$('file').files.length; };
+loadInfo().then(loadLatest);
+</script>
+</body>
+</html>

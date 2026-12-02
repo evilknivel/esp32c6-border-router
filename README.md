@@ -4,6 +4,9 @@ Setup and notes for running a standalone [OpenThread Border Router](https://open
 on an ESP32-C6. The ESP32-C6 hosts both Wi-Fi (station) and the 802.15.4 radio,
 so a single chip bridges a Thread network to the Wi-Fi LAN — no separate RCP module needed.
 
+Alternatively, Wi-Fi can be switched off entirely and the LAN backbone provided by a
+**WIZnet W5500 SPI Ethernet module** — see [Ethernet via W5500 (Wi-Fi off)](#ethernet-via-w5500-wi-fi-off).
+
 > **Note on terminology.** In Espressif's reference designs, the "border router" usually runs on an
 > ESP32-S3/C5/P4 connected to an external H2/C6 acting as a Radio Co-Processor (RCP). Here the
 > C6 runs the whole stack itself. The reference example in
@@ -21,6 +24,11 @@ so a single chip bridges a Thread network to the Wi-Fi LAN — no separate RCP m
 ├── esp-thread-br/     # Espressif Thread Border Router components & examples (submodule)
 │   └── examples/
 │       └── basic_thread_border_router/   # reference implementation we build from
+├── .github/workflows/firmware.yml   # CI: build → GitHub release → Pages flasher
+├── components/br_ota/ # OTA update page served by the firmware (port 8070)
+├── web/flasher/     # one-click USB install page (deployed to GitHub Pages)
+├── scripts/         # build helpers (e.g. merged image for browser flashers)
+├── config/          # extra sdkconfig.defaults layers (e.g. W5500 Ethernet backbone)
 └── patches/           # local patches applied on top of the submodules — see "Patches"
 ```
 
@@ -44,7 +52,7 @@ git submodule update --init --recursive
 Then apply the local patches (see [Patches](#patches) for what they do):
 
 ```bash
-(cd esp-thread-br && git apply ../patches/basic_thread_border_router-native-radio.patch)
+(cd esp-thread-br && for p in ../patches/*.patch; do git apply "$p"; done)
 ```
 
 ## Patches
@@ -56,6 +64,7 @@ silently lose them — re-apply with `git apply` after any submodule reset.
 | Patch | Target submodule | What it does |
 |---|---|---|
 | `basic_thread_border_router-native-radio.patch` | `esp-thread-br` | Adds a `CONFIG_OPENTHREAD_RADIO_NATIVE` branch to `examples/basic_thread_border_router/main/esp_ot_config.h`. The upstream file only handles `OPENTHREAD_RADIO_SPINEL_UART` / `_SPI` and falls through to the SPI macro when native radio is selected, which references `CONFIG_PIN_TO_RCP_MOSI/MISO/SCLK/CS` symbols that don't exist outside SPI mode. Without this patch, the single-chip C6 build fails with `'CONFIG_PIN_TO_RCP_MOSI' undeclared`. |
+| `basic_thread_border_router-br-ota.patch` | `esp-thread-br` | Calls `br_ota_start()` from `app_main()` when `CONFIG_BR_OTA_ENABLE=y`, which starts the OTA update page from [`components/br_ota`](components/br_ota). Needs `-D EXTRA_COMPONENT_DIRS=<repo>/components` at configure time (the build script does this). |
 
 To check what's currently applied:
 
@@ -153,6 +162,174 @@ cd ../esp-thread-br/examples/basic_thread_border_router
 rm -rf build           # clear the half-finished cmake state
 idf.py set-target esp32c6
 ```
+
+## Ethernet via W5500 (Wi-Fi off)
+
+Instead of Wi-Fi, the backbone (the LAN side of the border router) can be a WIZnet W5500 SPI
+Ethernet module. Wi-Fi is then never initialised. Wired Ethernet makes multicast (mDNS, RA,
+MLD) far more reliable than most Wi-Fi setups and frees the C6's shared 2.4 GHz front end
+entirely for 802.15.4, so there's no Wi-Fi/Thread coexistence time-slicing.
+
+Support comes from ESP-IDF's `protocol_examples_common` (`example_ethernet_connect()`), which
+`border_router_launch.c` already calls when `EXAMPLE_CONNECT_ETHERNET=y`. No source patch is
+needed beyond the native-radio patch above — only configuration.
+
+### Wiring (ESP32-C6-DevKitC-1 ↔ W5500)
+
+| W5500 pin | ESP32-C6 GPIO | Kconfig symbol |
+|---|---|---|
+| SCLK | GPIO6 | `EXAMPLE_ETH_SPI_SCLK_GPIO` |
+| MOSI (SDI) | GPIO7 | `EXAMPLE_ETH_SPI_MOSI_GPIO` |
+| MISO (SDO) | GPIO2 | `EXAMPLE_ETH_SPI_MISO_GPIO` |
+| SCS / CS | GPIO10 | `EXAMPLE_ETH_SPI_CS_GPIO` |
+| INT | GPIO11 | `EXAMPLE_ETH_SPI_INT_GPIO` |
+| RST | GPIO3 | `EXAMPLE_ETH_PHY_RST_GPIO` (`-1` if RST is not wired) |
+| 3V3 / GND | 3V3 / GND | — |
+
+Pins chosen to avoid the C6's strapping pins (GPIO4, 5, 8, 9, 15), the USB-Serial/JTAG pins
+(GPIO12, 13) and UART0 (GPIO16, 17). GPIO6/7/2 are the FSPI IO_MUX pins. The INT line is
+required — the IDF example driver has no polling mode. Power the W5500 from 3.3 V; many
+modules draw ~130 mA, so don't feed them from a weak LDO.
+
+The SPI clock is set to 20 MHz, which is safe with jumper wires. With short leads or on a PCB
+it can go up to 36 MHz (`EXAMPLE_ETH_SPI_CLOCK_MHZ`). If the link never comes up or you see
+`w5500.mac: ... timeout` in the log, lower the clock first.
+
+The W5500 has no factory MAC; the driver assigns the C6's `ESP_MAC_ETH` address from eFuse.
+
+### Build
+
+The settings live in [`config/sdkconfig.defaults.esp32c6-w5500`](config/sdkconfig.defaults.esp32c6-w5500)
+and are layered on top of the example's own `sdkconfig.defaults`, so no `menuconfig` session
+is required. It already includes the [single-chip C6 essentials](#single-chip-c6-essentials-required)
+and disables RCP bundling.
+
+```bash
+cd esp-thread-br/examples/basic_thread_border_router
+rm -f sdkconfig                     # defaults only apply to a fresh sdkconfig
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;../../../config/sdkconfig.defaults.esp32c6-w5500" \
+       -D EXTRA_COMPONENT_DIRS="$PWD/../../../components" \
+       set-target esp32c6
+idf.py -p /dev/cu.usbmodem* build flash monitor
+```
+
+`SDKCONFIG_DEFAULTS` is cached in the build directory, so later `idf.py build` calls don't need
+the `-D` again. Pins or clock can still be adjusted in
+`idf.py menuconfig → Example Connection Configuration`.
+
+What the layer sets, relative to the Wi-Fi build:
+
+| Setting | Value | Why |
+|---|---|---|
+| `EXAMPLE_CONNECT_WIFI` | `n` | Wi-Fi off. Also hides the `wifi` console command (`OPENTHREAD_CLI_WIFI` depends on it). |
+| `EXAMPLE_CONNECT_ETHERNET` | `y` | Ethernet netif becomes the border-router backbone. |
+| `EXAMPLE_USE_SPI_ETHERNET` / `EXAMPLE_USE_W5500` | `y` | SPI Ethernet, W5500 driver. |
+| `EXAMPLE_ETH_SPI_HOST` | `1` | `SPI2_HOST`, the only general-purpose SPI on the C6. |
+| `OPENTHREAD_BR_AUTO_START` | `y` | **Mandatory** with Ethernet — `esp_ot_br.c` has an `#error` otherwise, because there's no console command to bring Ethernet up manually. |
+| `OPENTHREAD_BR_SOFTAP_SETUP` | `n` | SoftAP provisioning is Wi-Fi only. |
+| `OPENTHREAD_BR_START_WEB` | `y` | Web UI + commissioner for HA. It starts on `IP_EVENT_ETH_GOT_IP`. |
+
+### Flashing from the browser (Web Serial)
+
+`scripts/build-webflash.sh` builds the W5500 variant and merges bootloader, partition table,
+otadata, app and web UI into a single image that goes to offset `0x0`:
+
+```bash
+scripts/build-webflash.sh            # 8 MB flash (e.g. ESP32-C6-DevKitC-1 N8) → dist/
+scripts/build-webflash.sh 4mb        # 4 MB flash (e.g. "C6 Super Mini" clones) → dist/
+```
+
+| File (`<name>` = `esp32c6-thread-br-w5500` or `…-w5500-4mb`) | Use |
+|---|---|
+| `dist/<name>.factory.bin` | Full image for a fresh flash at `0x0`. |
+| `dist/<name>.ota.bin` | App only, for the [OTA update page](#ota-update-page-one-click). |
+| `dist/<name>.manifest.json` | Manifest for a self-hosted [ESP Web Tools](https://esphome.github.io/esp-web-tools/) install button. |
+
+Then in Chrome/Edge (Web Serial is not available in Firefox/Safari):
+
+- **ESPHome Web** — <https://web.esphome.io> → *Connect* → *Install* → pick the `.factory.bin`.
+- **Espressif esptool-js** — <https://espressif.github.io/esptool-js/> → *Connect* → flash address `0x0`,
+  file `.factory.bin` → *Program*. Tick *Erase flash* on the first install to clear stale NVS.
+
+If the board doesn't connect, hold **BOOT**, tap **RESET**, release **BOOT**, then connect again.
+Pick the image matching your board's flash size — the 8 MB image is larger than 4 MB and
+will not fit a 4 MB chip.
+
+#### 4 MB flash layout
+
+The 4 MB variant adds [`config/sdkconfig.defaults.flash-4mb`](config/sdkconfig.defaults.flash-4mb)
+and uses [`config/partitions-4mb.csv`](config/partitions-4mb.csv) instead of the example's table:
+
+| Partition | 8 MB (example) | 4 MB |
+|---|---|---|
+| `ota_0` / `ota_1` | 2 MB each | 1.75 MB each |
+| `web_storage` | 200 KB | 200 KB |
+| `rcp_fw` | 640 KB | — (only used for an external RCP) |
+
+The app is currently ~1.4 MB, leaving ~21 % headroom per OTA slot. OTA updates keep working.
+Switching an already-flashed board between the two layouts needs a full flash at `0x0`
+(with *Erase flash*), not an OTA update.
+
+### Releases & one-click install (CI)
+
+[`.github/workflows/firmware.yml`](.github/workflows/firmware.yml) runs on every push to
+`main` — i.e. after every merged pull request:
+
+1. builds the 8 MB and 4 MB variants in the `espressif/idf:v5.5.4` container,
+2. publishes a GitHub release `v1.0.<run number>` with all `.factory.bin`, `.ota.bin` and
+   manifest files,
+3. deploys the browser flasher from [`web/flasher/`](web/flasher/index.html) together with the
+   new images to GitHub Pages: **`https://<owner>.github.io/<repo>/`**.
+
+Pull requests against `main` only run the build (no release), so a broken build shows up on the PR.
+
+The Pages flasher uses [ESP Web Tools](https://esphome.github.io/esp-web-tools/): connect the
+board via USB, click *Install (8 MB)* or *Install (4 MB)*, done. Pages must be set to
+*Settings → Pages → Source: GitHub Actions* once.
+
+### OTA update page (one click)
+
+With `CONFIG_BR_OTA_ENABLE=y` (on in the W5500 layer) the firmware serves a small update page
+on **`http://esp-ot-br.local:8070/`** (or `http://<ip>:8070/`), separate from the Thread web UI
+on port 80. The URL is also printed in the log (`br_ota: OTA page: …`).
+
+- **Install latest release** — the device downloads `releases/latest/download/<asset>` from
+  GitHub over HTTPS itself (needs internet access; uses the IDF certificate bundle). The page
+  shows whether a newer release exists.
+- **Upload a file** — pick a `.ota.bin` from a release or a local build. The `.factory.bin`
+  is rejected.
+
+Each image knows its own variant (`CONFIG_BR_OTA_ASSET_NAME`), so an 8 MB board never pulls
+the 4 MB image or vice versa. Safety net: `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`. A freshly
+installed image has to get an IP address on the backbone within 5 minutes; otherwise it
+restarts and the bootloader goes back to the previous firmware.
+
+| Kconfig (`Border Router OTA`) | Default | |
+|---|---|---|
+| `BR_OTA_HTTP_PORT` | `8070` | |
+| `BR_OTA_GITHUB_REPO` | `evilknivel/esp32c6-border-router` | Change for forks. |
+| `BR_OTA_ASSET_NAME` | set per variant | Must match the release asset. |
+| `BR_OTA_PASSWORD` | empty | If set, updates need this password (`X-OTA-Key` header). Without it, anyone on the LAN can flash the device. |
+
+Rollback was enabled together with the OTA page. Boards flashed before that run a bootloader
+without rollback support, so flash the `.factory.bin` over USB once to get the new bootloader.
+
+### Boot behaviour
+
+With auto-start, the BR brings up the W5500, waits for a DHCPv4 lease and an IPv6 link-local
+address, then attaches the Thread network (creating a random dataset named `ESP-BR-xxxx` on
+first boot, otherwise reusing the one stored in NVS). Expect log lines like:
+
+```
+I (…) ethernet_connect: Ethernet Link Up
+I (…) ethernet_connect: Got IPv4 event: Interface "example_netif_eth" address: 192.168.1.42
+I (…) example_common: Connected to example_netif_eth
+```
+
+If the boot hangs at "Waiting for IP(s)", the link or DHCP isn't working — check the cable,
+the LEDs on the RJ45 jack, and the SPI wiring. All other sections of this README (Home
+Assistant, console commands, IPv6 plumbing) apply unchanged; just read "Ethernet" wherever
+they say "Wi-Fi", and in the `accept_ra` sysctls use the HA host's wired interface.
 
 ## First boot: bring the Thread interface up
 
@@ -312,6 +489,8 @@ Run `help` for the full list of top-level commands actually registered on this f
 
 ### Wi-Fi side
 
+Not available in the W5500/Ethernet build (Wi-Fi is disabled there).
+
 This example only exposes a minimal `wifi` command set:
 
 | Command | What it does |
@@ -337,7 +516,7 @@ read the AP info from there.
 
 | Command | What it does |
 |---|---|
-| `ota download <https-url>` | Fetch and apply a firmware image from an HTTPS server (cert in `server_certs/ca_cert.pem`). |
+| `ota download <https-url>` | Upstream OTA. Expects Espressif's combined host+RCP image format, so it does **not** work with the single-chip images built here — use the [OTA update page](#ota-update-page-one-click) instead. |
 
 ### Quick recipes
 

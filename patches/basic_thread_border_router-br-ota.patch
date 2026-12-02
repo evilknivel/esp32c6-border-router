@@ -1,0 +1,24 @@
+diff --git a/examples/basic_thread_border_router/main/esp_ot_br.c b/examples/basic_thread_border_router/main/esp_ot_br.c
+index 9b14c62..19c47e7 100644
+--- a/examples/basic_thread_border_router/main/esp_ot_br.c
++++ b/examples/basic_thread_border_router/main/esp_ot_br.c
+@@ -29,6 +29,9 @@
+ 
+ #include "border_router_launch.h"
+ #include "esp_br_web.h"
++#if CONFIG_BR_OTA_ENABLE
++#include "br_ota.h"
++#endif
+ 
+ #define TAG "esp_ot_br"
+ 
+@@ -103,6 +106,9 @@ void app_main(void)
+ #if CONFIG_OPENTHREAD_BR_START_WEB
+     esp_br_web_start("/spiffs");
+ #endif
++#if CONFIG_BR_OTA_ENABLE
++    ESP_ERROR_CHECK(br_ota_start());
++#endif
+ 
+     launch_openthread_border_router(&openthread_config, &rcp_update_config);
+ }

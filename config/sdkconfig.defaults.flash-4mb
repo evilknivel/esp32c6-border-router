@@ -1,0 +1,11 @@
+# Layer for ESP32-C6 boards with 4 MB flash (e.g. "C6 Super Mini" clones).
+# Use after sdkconfig.defaults.esp32c6-w5500 — see scripts/build-webflash.sh.
+# CONFIG_ESPTOOLPY_FLASHSIZE_8MB is not set
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../config/partitions-4mb.csv"
+CONFIG_PARTITION_TABLE_FILENAME="../../../config/partitions-4mb.csv"
+
+# OTA page: update from this variant's release asset
+CONFIG_BR_OTA_ASSET_NAME="esp32c6-thread-br-w5500-4mb.ota.bin"

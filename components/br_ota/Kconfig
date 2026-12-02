@@ -1,0 +1,33 @@
+menu "Border Router OTA"
+
+    config BR_OTA_ENABLE
+        bool "Enable the OTA update web page"
+        default y
+        help
+            Starts a small HTTP server (separate from the Thread web UI) that offers
+            a one-click update to the latest GitHub release and a manual .ota.bin upload.
+
+    config BR_OTA_HTTP_PORT
+        int "HTTP port of the OTA page"
+        depends on BR_OTA_ENABLE
+        default 8070
+
+    config BR_OTA_GITHUB_REPO
+        string "GitHub repository (owner/name) that publishes releases"
+        depends on BR_OTA_ENABLE
+        default "evilknivel/esp32c6-border-router"
+
+    config BR_OTA_ASSET_NAME
+        string "Release asset name of this firmware variant's app image"
+        depends on BR_OTA_ENABLE
+        default "esp32c6-thread-br-w5500.ota.bin"
+
+    config BR_OTA_PASSWORD
+        string "Update password (empty = no password)"
+        depends on BR_OTA_ENABLE
+        default ""
+        help
+            If set, every update request must carry this value in the X-OTA-Key header
+            (the web page asks for it).
+
+endmenu
