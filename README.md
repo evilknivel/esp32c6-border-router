@@ -24,6 +24,7 @@ Alternatively, Wi-Fi can be switched off entirely and the LAN backbone provided 
 ├── esp-thread-br/     # Espressif Thread Border Router components & examples (submodule)
 │   └── examples/
 │       └── basic_thread_border_router/   # reference implementation we build from
+├── scripts/         # build helpers (e.g. merged image for browser flashers)
 ├── config/          # extra sdkconfig.defaults layers (e.g. W5500 Ethernet backbone)
 └── patches/           # local patches applied on top of the submodules — see "Patches"
 ```
@@ -222,6 +223,31 @@ What the layer sets, relative to the Wi-Fi build:
 | `OPENTHREAD_BR_AUTO_START` | `y` | **Mandatory** with Ethernet — `esp_ot_br.c` has an `#error` otherwise, because there's no console command to bring Ethernet up manually. |
 | `OPENTHREAD_BR_SOFTAP_SETUP` | `n` | SoftAP provisioning is Wi-Fi only. |
 | `OPENTHREAD_BR_START_WEB` | `y` | Web UI + commissioner for HA. It starts on `IP_EVENT_ETH_GOT_IP`. |
+
+### Flashing from the browser (Web Serial)
+
+`scripts/build-webflash.sh` builds the W5500 variant and merges bootloader, partition table,
+otadata, app and web UI into a single image that goes to offset `0x0`:
+
+```bash
+scripts/build-webflash.sh            # → dist/
+```
+
+| File | Use |
+|---|---|
+| `dist/esp32c6-thread-br-w5500.factory.bin` | Full image for a fresh flash at `0x0`. |
+| `dist/esp32c6-thread-br-w5500.ota.bin` | App only, for `ota download` / updates. |
+| `dist/manifest.json` | Manifest for a self-hosted [ESP Web Tools](https://esphome.github.io/esp-web-tools/) install button. |
+
+Then in Chrome/Edge (Web Serial is not available in Firefox/Safari):
+
+- **ESPHome Web** — <https://web.esphome.io> → *Connect* → *Install* → pick the `.factory.bin`.
+- **Espressif esptool-js** — <https://espressif.github.io/esptool-js/> → *Connect* → flash address `0x0`,
+  file `.factory.bin` → *Program*. Tick *Erase flash* on the first install to clear stale NVS.
+
+If the board doesn't connect, hold **BOOT**, tap **RESET**, release **BOOT**, then connect again.
+The image needs **8 MB flash** (the web UI partition lives at `0x420000`); 4 MB boards such as
+most "C6 Super Mini" clones need a smaller partition table.
 
 ### Boot behaviour
 
