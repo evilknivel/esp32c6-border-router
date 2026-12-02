@@ -1,0 +1,59 @@
+# ESP32-C6 single-chip Thread Border Router — Ethernet backbone via W5500 (SPI), Wi-Fi off.
+#
+# Layered on top of the example's own sdkconfig.defaults (later files win):
+#
+#   cd esp-thread-br/examples/basic_thread_border_router
+#   idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;../../../config/sdkconfig.defaults.esp32c6-w5500" \
+#          set-target esp32c6
+#
+# See README.md → "Ethernet via W5500 (Wi-Fi off)" for wiring.
+
+CONFIG_IDF_TARGET="esp32c6"
+
+#
+# Single-chip C6: native 802.15.4 radio, no external RCP
+#
+CONFIG_OPENTHREAD_RADIO_NATIVE=y
+# CONFIG_OPENTHREAD_RADIO_SPINEL_UART is not set
+# CONFIG_OPENTHREAD_RADIO_SPINEL_SPI is not set
+CONFIG_ESP_BR_BOARD_STANDALONE=y
+# CONFIG_ESP_BR_BOARD_DEV_KIT is not set
+# CONFIG_AUTO_UPDATE_RCP is not set
+# CONFIG_CREATE_OTA_IMAGE_WITH_RCP_FW is not set
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+#
+# Backbone: Wi-Fi off, Ethernet on
+#
+# CONFIG_EXAMPLE_CONNECT_WIFI is not set
+CONFIG_EXAMPLE_CONNECT_ETHERNET=y
+CONFIG_EXAMPLE_CONNECT_IPV4=y
+CONFIG_EXAMPLE_CONNECT_IPV6=y
+# CONFIG_OPENTHREAD_BR_SOFTAP_SETUP is not set
+
+# The example has no manual way to bring Ethernet up, so auto-start is mandatory
+# (esp_ot_br.c #errors out otherwise).
+CONFIG_OPENTHREAD_BR_AUTO_START=y
+
+#
+# W5500 on SPI2 (the only general-purpose SPI host on the C6; SPI2_HOST == 1)
+#
+CONFIG_EXAMPLE_USE_SPI_ETHERNET=y
+# CONFIG_EXAMPLE_USE_DM9051 is not set
+CONFIG_EXAMPLE_USE_W5500=y
+CONFIG_EXAMPLE_ETH_SPI_HOST=1
+CONFIG_EXAMPLE_ETH_SPI_SCLK_GPIO=6
+CONFIG_EXAMPLE_ETH_SPI_MOSI_GPIO=7
+CONFIG_EXAMPLE_ETH_SPI_MISO_GPIO=2
+CONFIG_EXAMPLE_ETH_SPI_CS_GPIO=10
+CONFIG_EXAMPLE_ETH_SPI_INT_GPIO=11
+CONFIG_EXAMPLE_ETH_PHY_RST_GPIO=3
+CONFIG_EXAMPLE_ETH_PHY_ADDR=1
+# 20 MHz is safe with jumper wires; raise towards 36 MHz on a PCB / short leads.
+CONFIG_EXAMPLE_ETH_SPI_CLOCK_MHZ=20
+CONFIG_EXAMPLE_ETHERNET_EMAC_TASK_STACK_SIZE=4096
+
+#
+# Web UI (commissioner/joiner for Home Assistant); starts on IP_EVENT_ETH_GOT_IP
+#
+CONFIG_OPENTHREAD_BR_START_WEB=y

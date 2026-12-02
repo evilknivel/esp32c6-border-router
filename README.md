@@ -4,6 +4,9 @@ Setup and notes for running a standalone [OpenThread Border Router](https://open
 on an ESP32-C6. The ESP32-C6 hosts both Wi-Fi (station) and the 802.15.4 radio,
 so a single chip bridges a Thread network to the Wi-Fi LAN — no separate RCP module needed.
 
+Alternatively, Wi-Fi can be switched off entirely and the LAN backbone provided by a
+**WIZnet W5500 SPI Ethernet module** — see [Ethernet via W5500 (Wi-Fi off)](#ethernet-via-w5500-wi-fi-off).
+
 > **Note on terminology.** In Espressif's reference designs, the "border router" usually runs on an
 > ESP32-S3/C5/P4 connected to an external H2/C6 acting as a Radio Co-Processor (RCP). Here the
 > C6 runs the whole stack itself. The reference example in
@@ -21,6 +24,7 @@ so a single chip bridges a Thread network to the Wi-Fi LAN — no separate RCP m
 ├── esp-thread-br/     # Espressif Thread Border Router components & examples (submodule)
 │   └── examples/
 │       └── basic_thread_border_router/   # reference implementation we build from
+├── config/          # extra sdkconfig.defaults layers (e.g. W5500 Ethernet backbone)
 └── patches/           # local patches applied on top of the submodules — see "Patches"
 ```
 
@@ -153,6 +157,88 @@ cd ../esp-thread-br/examples/basic_thread_border_router
 rm -rf build           # clear the half-finished cmake state
 idf.py set-target esp32c6
 ```
+
+## Ethernet via W5500 (Wi-Fi off)
+
+Instead of Wi-Fi, the backbone (the LAN side of the border router) can be a WIZnet W5500 SPI
+Ethernet module. Wi-Fi is then never initialised. Wired Ethernet makes multicast (mDNS, RA,
+MLD) far more reliable than most Wi-Fi setups and frees the C6's shared 2.4 GHz front end
+entirely for 802.15.4, so there's no Wi-Fi/Thread coexistence time-slicing.
+
+Support comes from ESP-IDF's `protocol_examples_common` (`example_ethernet_connect()`), which
+`border_router_launch.c` already calls when `EXAMPLE_CONNECT_ETHERNET=y`. No source patch is
+needed beyond the native-radio patch above — only configuration.
+
+### Wiring (ESP32-C6-DevKitC-1 ↔ W5500)
+
+| W5500 pin | ESP32-C6 GPIO | Kconfig symbol |
+|---|---|---|
+| SCLK | GPIO6 | `EXAMPLE_ETH_SPI_SCLK_GPIO` |
+| MOSI (SDI) | GPIO7 | `EXAMPLE_ETH_SPI_MOSI_GPIO` |
+| MISO (SDO) | GPIO2 | `EXAMPLE_ETH_SPI_MISO_GPIO` |
+| SCS / CS | GPIO10 | `EXAMPLE_ETH_SPI_CS_GPIO` |
+| INT | GPIO11 | `EXAMPLE_ETH_SPI_INT_GPIO` |
+| RST | GPIO3 | `EXAMPLE_ETH_PHY_RST_GPIO` (`-1` if RST is not wired) |
+| 3V3 / GND | 3V3 / GND | — |
+
+Pins chosen to avoid the C6's strapping pins (GPIO4, 5, 8, 9, 15), the USB-Serial/JTAG pins
+(GPIO12, 13) and UART0 (GPIO16, 17). GPIO6/7/2 are the FSPI IO_MUX pins. The INT line is
+required — the IDF example driver has no polling mode. Power the W5500 from 3.3 V; many
+modules draw ~130 mA, so don't feed them from a weak LDO.
+
+The SPI clock is set to 20 MHz, which is safe with jumper wires. With short leads or on a PCB
+it can go up to 36 MHz (`EXAMPLE_ETH_SPI_CLOCK_MHZ`). If the link never comes up or you see
+`w5500.mac: ... timeout` in the log, lower the clock first.
+
+The W5500 has no factory MAC; the driver assigns the C6's `ESP_MAC_ETH` address from eFuse.
+
+### Build
+
+The settings live in [`config/sdkconfig.defaults.esp32c6-w5500`](config/sdkconfig.defaults.esp32c6-w5500)
+and are layered on top of the example's own `sdkconfig.defaults`, so no `menuconfig` session
+is required. It already includes the [single-chip C6 essentials](#single-chip-c6-essentials-required)
+and disables RCP bundling.
+
+```bash
+cd esp-thread-br/examples/basic_thread_border_router
+rm -f sdkconfig                     # defaults only apply to a fresh sdkconfig
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;../../../config/sdkconfig.defaults.esp32c6-w5500" \
+       set-target esp32c6
+idf.py -p /dev/cu.usbmodem* build flash monitor
+```
+
+`SDKCONFIG_DEFAULTS` is cached in the build directory, so later `idf.py build` calls don't need
+the `-D` again. Pins or clock can still be adjusted in
+`idf.py menuconfig → Example Connection Configuration`.
+
+What the layer sets, relative to the Wi-Fi build:
+
+| Setting | Value | Why |
+|---|---|---|
+| `EXAMPLE_CONNECT_WIFI` | `n` | Wi-Fi off. Also hides the `wifi` console command (`OPENTHREAD_CLI_WIFI` depends on it). |
+| `EXAMPLE_CONNECT_ETHERNET` | `y` | Ethernet netif becomes the border-router backbone. |
+| `EXAMPLE_USE_SPI_ETHERNET` / `EXAMPLE_USE_W5500` | `y` | SPI Ethernet, W5500 driver. |
+| `EXAMPLE_ETH_SPI_HOST` | `1` | `SPI2_HOST`, the only general-purpose SPI on the C6. |
+| `OPENTHREAD_BR_AUTO_START` | `y` | **Mandatory** with Ethernet — `esp_ot_br.c` has an `#error` otherwise, because there's no console command to bring Ethernet up manually. |
+| `OPENTHREAD_BR_SOFTAP_SETUP` | `n` | SoftAP provisioning is Wi-Fi only. |
+| `OPENTHREAD_BR_START_WEB` | `y` | Web UI + commissioner for HA. It starts on `IP_EVENT_ETH_GOT_IP`. |
+
+### Boot behaviour
+
+With auto-start, the BR brings up the W5500, waits for a DHCPv4 lease and an IPv6 link-local
+address, then attaches the Thread network (creating a random dataset named `ESP-BR-xxxx` on
+first boot, otherwise reusing the one stored in NVS). Expect log lines like:
+
+```
+I (…) ethernet_connect: Ethernet Link Up
+I (…) ethernet_connect: Got IPv4 event: Interface "example_netif_eth" address: 192.168.1.42
+I (…) example_common: Connected to example_netif_eth
+```
+
+If the boot hangs at "Waiting for IP(s)", the link or DHCP isn't working — check the cable,
+the LEDs on the RJ45 jack, and the SPI wiring. All other sections of this README (Home
+Assistant, console commands, IPv6 plumbing) apply unchanged; just read "Ethernet" wherever
+they say "Wi-Fi", and in the `accept_ra` sysctls use the HA host's wired interface.
 
 ## First boot: bring the Thread interface up
 
@@ -311,6 +397,8 @@ Run `help` for the full list of top-level commands actually registered on this f
 | `factoryreset` | Wipe NVS and reboot (will re-form a fresh Thread network). |
 
 ### Wi-Fi side
+
+Not available in the W5500/Ethernet build (Wi-Fi is disabled there).
 
 This example only exposes a minimal `wifi` command set:
 
