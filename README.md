@@ -230,14 +230,15 @@ What the layer sets, relative to the Wi-Fi build:
 otadata, app and web UI into a single image that goes to offset `0x0`:
 
 ```bash
-scripts/build-webflash.sh            # → dist/
+scripts/build-webflash.sh            # 8 MB flash (e.g. ESP32-C6-DevKitC-1 N8) → dist/
+scripts/build-webflash.sh 4mb        # 4 MB flash (e.g. "C6 Super Mini" clones) → dist/
 ```
 
-| File | Use |
+| File (`<name>` = `esp32c6-thread-br-w5500` or `…-w5500-4mb`) | Use |
 |---|---|
-| `dist/esp32c6-thread-br-w5500.factory.bin` | Full image for a fresh flash at `0x0`. |
-| `dist/esp32c6-thread-br-w5500.ota.bin` | App only, for `ota download` / updates. |
-| `dist/manifest.json` | Manifest for a self-hosted [ESP Web Tools](https://esphome.github.io/esp-web-tools/) install button. |
+| `dist/<name>.factory.bin` | Full image for a fresh flash at `0x0`. |
+| `dist/<name>.ota.bin` | App only, for `ota download` / updates. |
+| `dist/<name>.manifest.json` | Manifest for a self-hosted [ESP Web Tools](https://esphome.github.io/esp-web-tools/) install button. |
 
 Then in Chrome/Edge (Web Serial is not available in Firefox/Safari):
 
@@ -246,8 +247,23 @@ Then in Chrome/Edge (Web Serial is not available in Firefox/Safari):
   file `.factory.bin` → *Program*. Tick *Erase flash* on the first install to clear stale NVS.
 
 If the board doesn't connect, hold **BOOT**, tap **RESET**, release **BOOT**, then connect again.
-The image needs **8 MB flash** (the web UI partition lives at `0x420000`); 4 MB boards such as
-most "C6 Super Mini" clones need a smaller partition table.
+Pick the image matching your board's flash size — the 8 MB image is larger than 4 MB and
+will not fit a 4 MB chip.
+
+#### 4 MB flash layout
+
+The 4 MB variant adds [`config/sdkconfig.defaults.flash-4mb`](config/sdkconfig.defaults.flash-4mb)
+and uses [`config/partitions-4mb.csv`](config/partitions-4mb.csv) instead of the example's table:
+
+| Partition | 8 MB (example) | 4 MB |
+|---|---|---|
+| `ota_0` / `ota_1` | 2 MB each | 1.75 MB each |
+| `web_storage` | 200 KB | 200 KB |
+| `rcp_fw` | 640 KB | — (only used for an external RCP) |
+
+The app is currently ~1.4 MB, leaving ~21 % headroom per OTA slot. OTA updates keep working.
+Switching an already-flashed board between the two layouts needs a full flash at `0x0`
+(with *Erase flash*), not an OTA update.
 
 ### Boot behaviour
 
