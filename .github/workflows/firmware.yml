@@ -74,6 +74,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: firmware-*
           path: dist
           merge-multiple: true
 
@@ -94,8 +95,34 @@ jobs:
             One-click OTA: open `http://esp-ot-br.local:8070/` and click *Install*.
           files: dist/*
 
-  pages:
+  pages-build:
     needs: [version, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: web/flasher
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: site/firmware
+          merge-multiple: true
+
+      - run: cp web/flasher/index.html site/
+
+      - uses: actions/configure-pages@v5
+
+      # Name carries the run attempt so a re-run never finds two "github-pages" artifacts.
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: site
+
+  # Separate job, as recommended by actions/deploy-pages: deploying in the same job as the
+  # upload can race the artifact listing ("No artifacts named github-pages were found").
+  pages:
+    needs: pages-build
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -104,22 +131,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: web/flasher
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: site/firmware
-          merge-multiple: true
-
-      - run: cp web/flasher/index.html site/
-
-      - uses: actions/configure-pages@v5
-
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
-
       - id: deploy
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
